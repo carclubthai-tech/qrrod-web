@@ -122,6 +122,7 @@ export const PRICING_PACKAGES: Record<PackageType, PricingPackage> = {
 export interface OrderRecord {
   id: string;
   orderId: string;
+  buyerUid?: string;
   ownerUid: string;
   userEmail: string;
   clubId: string;

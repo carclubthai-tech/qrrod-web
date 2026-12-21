@@ -23,8 +23,7 @@ import {
 import { compressSlipImage, isSafeSlipDataUrl } from '../lib/imageUtils';
 import {
   buildPromptPayPayload,
-  getPromptPayId,
-  isPromptPayConfigured,
+  resolveCheckoutPromptPayId,
 } from '../lib/promptpay';
 import { detectSensitiveInfo, isValidClubId, sanitizeText } from '../lib/security';
 import {
@@ -108,9 +107,26 @@ export function CheckoutModal({
   const [copiedAmount, setCopiedAmount] = useState(false);
 
   const qrCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const promptPayId = useMemo(() => getPromptPayId(), []);
-  const hasConfiguredPromptPay = useMemo(() => isPromptPayConfigured(), []);
+  const [promptPayId, setPromptPayId] = useState('');
+  const [loadingPromptPay, setLoadingPromptPay] = useState(true);
+  const hasConfiguredPromptPay = promptPayId.length >= 9;
   const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    let active = true;
+    setLoadingPromptPay(true);
+    void resolveCheckoutPromptPayId()
+      .then((res) => {
+        if (!active) return;
+        setPromptPayId(res.promptpayId);
+      })
+      .finally(() => {
+        if (active) setLoadingPromptPay(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const expiresAtMs = useMemo(
     () => (order ? resolveOrderExpiresAt(order) : 0),
@@ -204,6 +220,7 @@ export function CheckoutModal({
 
       const newOrderPayload = {
         orderId,
+        buyerUid: user.uid,
         ownerUid: user.uid,
         userEmail: sanitizeText(user.email || '', 120),
         clubId: resolvedClubId,
@@ -242,6 +259,7 @@ export function CheckoutModal({
       setOrder({
         id: orderId,
         orderId,
+        buyerUid: user.uid,
         ownerUid: user.uid,
         userEmail: newOrderPayload.userEmail,
         clubId: resolvedClubId,
@@ -568,7 +586,12 @@ export function CheckoutModal({
                 </span>
               </div>
 
-              {hasConfiguredPromptPay ? (
+              {loadingPromptPay ? (
+                <div className="mx-auto mt-3 flex h-[220px] w-[220px] flex-col items-center justify-center rounded-lg border border-[#E5E7EB] bg-white p-4 text-xs text-[#52525B]">
+                  <div className="mb-3 h-7 w-7 animate-spin rounded-full border-2 border-[#E5E7EB] border-t-[#DC2626]" />
+                  <span>กำลังเตรียม QR ชำระเงิน...</span>
+                </div>
+              ) : hasConfiguredPromptPay ? (
                 <div className="mx-auto mt-3 inline-block rounded-lg border border-[#E5E7EB] bg-white p-2">
                   <canvas
                     ref={qrCanvasRef}
@@ -579,9 +602,9 @@ export function CheckoutModal({
               ) : (
                 <div className="mx-auto mt-3 flex h-[180px] max-w-[260px] flex-col items-center justify-center rounded-lg border border-dashed border-[#A1A1AA] bg-white p-4 text-xs text-[#52525B]">
                   <AlertTriangle className="mb-2 h-6 w-6 text-[#DC2626]" />
-                  <p className="font-semibold text-[#111111]">ยังไม่ได้ตั้งค่า PromptPay ฝั่งระบบ</p>
+                  <p className="font-semibold text-[#111111]">ยังไม่ได้ตั้งค่า PromptPay สำหรับรับชำระเงิน</p>
                   <p className="mt-1 text-[11px]">
-                    ระบบไม่แสดงข้อมูลบัญชีจนกว่าผู้ดูแลจะตั้งค่า VITE_PROMPTPAY_ID
+                    กรุณาติดต่อผู้ดูแลระบบเพื่อเปิดใช้งานการรับชำระเงินก่อนโอน
                   </p>
                 </div>
               )}

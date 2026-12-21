@@ -7,24 +7,28 @@ import {
   onSnapshot,
   query,
   serverTimestamp,
+  setDoc,
   updateDoc,
 } from 'firebase/firestore';
 import {
   AlertTriangle,
   Ban,
   CheckCircle2,
+  CreditCard,
   Download,
   Eye,
+  Lock,
   Printer,
   Receipt,
   RefreshCw,
+  Save,
   ShieldAlert,
   ShieldCheck,
   X,
 } from 'lucide-react';
 import { AppShell } from '../components/AppShell';
 import { useAuth } from '../contexts/AuthContext';
-import { isAdminUser } from '../lib/admin';
+import { isAdminUser, isPaymentSettingsAdmin, PAYMENT_ADMIN_EMAIL } from '../lib/admin';
 import {
   db,
   extractFirestoreCode,
@@ -33,6 +37,12 @@ import {
   OperationType,
 } from '../lib/firebase';
 import { isSafeSlipDataUrl } from '../lib/imageUtils';
+import {
+  isValidPromptPayId,
+  PAYMENT_SETTINGS_COLLECTION,
+  PAYMENT_SETTINGS_DOC_ID,
+  sanitizePromptPayId,
+} from '../lib/promptpay';
 import { downloadQrLabelPng } from '../lib/qrLabelCanvas';
 import { sanitizeText } from '../lib/security';
 import {
@@ -42,7 +52,7 @@ import {
   type ReportRecord,
 } from '../types';
 
-type AdminTab = 'print_queue' | 'download_queue' | 'orders' | 'reports';
+type AdminTab = 'print_queue' | 'download_queue' | 'orders' | 'reports' | 'payment_settings';
 
 function sortByCreatedDesc<T extends { createdAt?: { seconds: number; nanoseconds: number } | number | null }>(
   list: T[],
@@ -57,6 +67,7 @@ function sortByCreatedDesc<T extends { createdAt?: { seconds: number; nanosecond
 export function AdminPortalPage() {
   const { user, authReady, signingIn, signInWithGoogle, authError } = useAuth();
   const isAdmin = isAdminUser(user);
+  const canManagePayment = isPaymentSettingsAdmin(user);
 
   const [tab, setTab] = useState<AdminTab>('download_queue');
   const [orderFilter, setOrderFilter] = useState<'pending' | 'all'>('pending');
@@ -66,6 +77,15 @@ export function AdminPortalPage() {
   const [ordersError, setOrdersError] = useState<string | null>(null);
   const [reports, setReports] = useState<ReportRecord[]>([]);
   const [reportsError, setReportsError] = useState<string | null>(null);
+
+  const [promptpayIdInput, setPromptpayIdInput] = useState('');
+  const [accountNameInput, setAccountNameInput] = useState('');
+  const [paymentUpdatedAt, setPaymentUpdatedAt] = useState<
+    { seconds: number; nanoseconds: number } | number | null
+  >(null);
+  const [loadingPaymentSettings, setLoadingPaymentSettings] = useState(false);
+  const [savingPaymentSettings, setSavingPaymentSettings] = useState(false);
+  const [paymentSettingsError, setPaymentSettingsError] = useState<string | null>(null);
 
   const [busyId, setBusyId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -147,10 +167,110 @@ export function AdminPortalPage() {
     return unsub;
   }, [authReady, user, isAdmin]);
 
+  useEffect(() => {
+    if (!authReady || !user || !canManagePayment) {
+      setPromptpayIdInput('');
+      setAccountNameInput('');
+      setPaymentUpdatedAt(null);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingPaymentSettings(true);
+    setPaymentSettingsError(null);
+
+    void getDoc(doc(db, PAYMENT_SETTINGS_COLLECTION, PAYMENT_SETTINGS_DOC_ID))
+      .then((snap) => {
+        if (cancelled) return;
+        if (snap.exists()) {
+          const data = snap.data() as {
+            promptpayId?: unknown;
+            accountName?: unknown;
+            updatedAt?: { seconds: number; nanoseconds: number } | number | null;
+          };
+          setPromptpayIdInput(
+            typeof data.promptpayId === 'string' ? sanitizePromptPayId(data.promptpayId) : '',
+          );
+          setAccountNameInput(typeof data.accountName === 'string' ? data.accountName : '');
+          setPaymentUpdatedAt(data.updatedAt ?? null);
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        const code = extractFirestoreCode(err);
+        if (code === 'permission-denied') {
+          setPaymentSettingsError(
+            'Firestore Rules ปฏิเสธการอ่าน settings/payment — กรุณาอัปเดตสิทธิ์ให้บัญชีแอดมินบน Firebase Rules',
+          );
+        } else {
+          handleFirestoreError(err, OperationType.GET, 'settings/payment');
+          setPaymentSettingsError(getFriendlyFirestoreError(err));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingPaymentSettings(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user, canManagePayment]);
+
   const showToast = (msg: string) => {
     setNotice(msg);
     setActionError(null);
     window.setTimeout(() => setNotice(null), 4500);
+  };
+
+  const handleSavePaymentSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !canManagePayment) return;
+
+    setPaymentSettingsError(null);
+    const cleanPromptPayId = sanitizePromptPayId(promptpayIdInput);
+    const cleanAccountName = sanitizeText(accountNameInput, 100);
+
+    if (!isValidPromptPayId(cleanPromptPayId)) {
+      setPaymentSettingsError(
+        'กรุณากรอกหมายเลข PromptPay เป็นตัวเลข 10 หลัก (เบอร์โทร) หรือ 13 หลัก (บัตรประชาชน) เท่านั้น',
+      );
+      return;
+    }
+
+    if (!cleanAccountName) {
+      setPaymentSettingsError('กรุณากรอกชื่อบัญชีสำหรับใช้ตรวจสอบภายใน');
+      return;
+    }
+
+    setSavingPaymentSettings(true);
+    try {
+      await setDoc(
+        doc(db, PAYMENT_SETTINGS_COLLECTION, PAYMENT_SETTINGS_DOC_ID),
+        {
+          promptpayId: cleanPromptPayId,
+          accountName: cleanAccountName,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+      setPromptpayIdInput(cleanPromptPayId);
+      setAccountNameInput(cleanAccountName);
+      setPaymentUpdatedAt(Date.now());
+      showToast('บันทึกการตั้งค่าการรับเงิน (PromptPay) ลง Firestore เรียบร้อยแล้ว');
+    } catch (err) {
+      const code = extractFirestoreCode(err);
+      if (code === 'permission-denied') {
+        setPaymentSettingsError(
+          'Firestore Rules ปฏิเสธการบันทึก settings/payment — กรุณาตรวจสอบสิทธิ์ของบัญชีอีเมล ' +
+            PAYMENT_ADMIN_EMAIL,
+        );
+      } else {
+        handleFirestoreError(err, OperationType.WRITE, 'settings/payment');
+        setPaymentSettingsError(getFriendlyFirestoreError(err));
+      }
+    } finally {
+      setSavingPaymentSettings(false);
+    }
   };
 
   const handleApproveOrder = async (order: OrderRecord) => {
@@ -451,6 +571,21 @@ export function AdminPortalPage() {
               <ShieldAlert className="h-4 w-4" />
               ความปลอดภัย &amp; รายงาน ({openReportsCount})
             </button>
+
+            {canManagePayment && (
+              <button
+                type="button"
+                onClick={() => setTab('payment_settings')}
+                className={`inline-flex min-h-[42px] items-center gap-2 rounded-lg border px-4 text-sm font-semibold transition-colors ${
+                  tab === 'payment_settings'
+                    ? 'border-[#111111] bg-[#111111] text-white'
+                    : 'border-[#D4D4D8] bg-white text-[#111111] hover:border-[#111111]'
+                }`}
+              >
+                <CreditCard className="h-4 w-4 text-[#DC2626]" />
+                ตั้งค่าการรับเงิน (PromptPay)
+              </button>
+            )}
           </div>
 
           {/* TAB 1: Pending Orders & Slip Review */}
@@ -536,7 +671,7 @@ export function AdminPortalPage() {
                               {ord.packageLabel} — <span className="font-mono text-[#DC2626]">{ord.desiredClubId || ord.clubId}</span> ({ord.nickname})
                             </p>
                             <p className="text-xs text-[#52525B]">
-                              คลับ: {ord.clubName} · บัญชี: {ord.userEmail || ord.ownerUid}
+                              คลับ: {ord.clubName} · บัญชี: {ord.userEmail || ord.buyerUid || ord.ownerUid}
                             </p>
                             <p className="font-mono text-xs text-[#111111]">
                               Ref สลิป: {ord.txRef || 'ยังไม่กรอก'}
@@ -690,7 +825,7 @@ export function AdminPortalPage() {
                               {ord.nickname})
                             </p>
                             <p className="text-xs text-[#52525B]">
-                              คลับ: {ord.clubName} · บัญชี: {ord.userEmail || ord.ownerUid}
+                              คลับ: {ord.clubName} · บัญชี: {ord.userEmail || ord.buyerUid || ord.ownerUid}
                             </p>
                             <p className="font-mono text-xs text-[#111111]">
                               Ref สลิป: {ord.txRef || 'ยังไม่กรอก'}
@@ -962,6 +1097,117 @@ export function AdminPortalPage() {
                   })}
                 </div>
               )}
+            </section>
+          )}
+
+          {/* TAB: Payment Settings (strictly restricted to carclubthai@gmail.com) */}
+          {tab === 'payment_settings' && canManagePayment && (
+            <section className="space-y-4">
+              <div className="swiss-card rounded-xl p-6 max-w-2xl space-y-5">
+                <div className="border-b border-[#E5E7EB] pb-4">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1 rounded bg-[#FEF2F2] border border-red-200 px-2 py-0.5 font-mono text-[11px] font-bold text-[#DC2626]">
+                      <Lock className="h-3 w-3" />
+                      OWNER ONLY
+                    </span>
+                    <span className="font-mono text-[11px] text-[#52525B]">
+                      {PAYMENT_ADMIN_EMAIL}
+                    </span>
+                  </div>
+                  <h2 className="mt-2 font-display text-lg font-bold text-[#111111]">
+                    ตั้งค่าการรับเงิน (PromptPay)
+                  </h2>
+                  <p className="mt-1 text-xs leading-relaxed text-[#52525B]">
+                    บันทึกหมายเลข PromptPay ลง Firestore (<span className="font-mono">settings/payment</span>) เพื่อนำไปสร้าง QR Code ชำระเงินอัตโนมัติ โดยไม่เปิดเผยชื่อบัญชีหรือเบอร์โทรต่อผู้ใช้ทั่วไป
+                  </p>
+                </div>
+
+                {loadingPaymentSettings ? (
+                  <div className="flex items-center gap-3 py-6 text-sm text-[#52525B]">
+                    <div className="h-5 w-5 animate-spin rounded-full border-2 border-[#E5E7EB] border-t-[#DC2626]" />
+                    <span>กำลังโหลดข้อมูลการรับเงินเดิมจาก Firestore...</span>
+                  </div>
+                ) : (
+                  <form onSubmit={(e) => void handleSavePaymentSettings(e)} className="space-y-4">
+                    <div>
+                      <label
+                        htmlFor="admin-promptpay-id"
+                        className="block text-xs font-semibold text-[#111111]"
+                      >
+                        หมายเลข PromptPay (เบอร์โทร 10 หลัก หรือบัตรประชาชน 13 หลัก)
+                      </label>
+                      <input
+                        id="admin-promptpay-id"
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="off"
+                        required
+                        maxLength={13}
+                        value={promptpayIdInput}
+                        onChange={(e) => {
+                          setPromptpayIdInput(sanitizePromptPayId(e.target.value).slice(0, 13));
+                          if (paymentSettingsError) setPaymentSettingsError(null);
+                        }}
+                        placeholder="เช่น 0812345678 หรือ 1100200300400"
+                        className="mt-1.5 h-11 w-full rounded-lg border border-[#D4D4D8] bg-white px-3.5 font-mono text-sm text-[#111111] placeholder:text-[#71717A] focus:border-[#111111] focus:outline-none"
+                      />
+                      <p className="mt-1 text-[11px] text-[#52525B]">
+                        กรอกตัวเลขล้วนเท่านั้น ({promptpayIdInput.length} หลัก — รองรับ 10 หรือ 13 หลัก)
+                      </p>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="admin-account-name"
+                        className="block text-xs font-semibold text-[#111111]"
+                      >
+                        ชื่อบัญชี (เก็บไว้ตรวจสอบภายในเท่านั้น)
+                      </label>
+                      <input
+                        id="admin-account-name"
+                        type="text"
+                        autoComplete="off"
+                        required
+                        maxLength={100}
+                        value={accountNameInput}
+                        onChange={(e) => {
+                          setAccountNameInput(e.target.value);
+                          if (paymentSettingsError) setPaymentSettingsError(null);
+                        }}
+                        placeholder="ชื่อ-นามสกุล หรือชื่อบัญชีสำหรับตรวจสอบภายใน"
+                        className="mt-1.5 h-11 w-full rounded-lg border border-[#D4D4D8] bg-white px-3.5 text-sm text-[#111111] placeholder:text-[#71717A] focus:border-[#111111] focus:outline-none"
+                      />
+                      <p className="mt-1 text-[11px] text-[#52525B]">
+                        เพื่อความเป็นส่วนตัว (PDPA) ชื่อบัญชีนี้จะไม่ถูกนำไปแสดงบนหน้าชำระเงินสาธารณะเด็ดขาด
+                      </p>
+                    </div>
+
+                    {paymentUpdatedAt && (
+                      <p className="text-[11px] text-[#52525B]">
+                        อัปเดตล่าสุด: <span className="font-medium text-[#111111]">{formatRelativeTime(paymentUpdatedAt)}</span>
+                      </p>
+                    )}
+
+                    {paymentSettingsError && (
+                      <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-[#FEF2F2] px-3.5 py-2.5 text-xs font-medium text-[#991B1B]">
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#DC2626]" />
+                        <span>{paymentSettingsError}</span>
+                      </div>
+                    )}
+
+                    <div className="pt-1">
+                      <button
+                        type="submit"
+                        disabled={savingPaymentSettings}
+                        className="inline-flex min-h-[46px] items-center justify-center gap-2 rounded-lg bg-[#DC2626] px-6 text-sm font-bold text-white transition-colors hover:bg-[#B91C1C] disabled:opacity-60"
+                      >
+                        <Save className="h-4 w-4" />
+                        {savingPaymentSettings ? 'กำลังบันทึก...' : 'บันทึกการตั้งค่า PromptPay'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
             </section>
           )}
         </div>

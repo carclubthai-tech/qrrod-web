@@ -1,10 +1,27 @@
 // Standard EMVCo Merchant-Presented QR payload generator for Thai PromptPay
 // Spec: BOT / EMVCo QRCPS with CRC-16/CCITT-FALSE checksum
 
+import { doc, getDoc } from 'firebase/firestore';
+import { db } from './firebase';
+
+export const PAYMENT_SETTINGS_COLLECTION = 'settings';
+export const PAYMENT_SETTINGS_DOC_ID = 'payment';
+
+export type PromptPaySource = 'firestore' | 'env' | 'none';
+
+export function sanitizePromptPayId(raw: string): string {
+  return raw.replace(/[^0-9]/g, '');
+}
+
+export function isValidPromptPayId(raw: string): boolean {
+  const digits = sanitizePromptPayId(raw);
+  return digits.length === 10 || digits.length === 13;
+}
+
 export function getPromptPayId(): string {
   const configured = import.meta.env.VITE_PROMPTPAY_ID;
   if (typeof configured !== 'string') return '';
-  return configured.replace(/[^0-9]/g, '');
+  return sanitizePromptPayId(configured);
 }
 
 export function isPromptPayConfigured(): boolean {
@@ -15,8 +32,39 @@ export function isUsingDemoPromptPay(): boolean {
   return !isPromptPayConfigured();
 }
 
+/**
+ * Fetches PromptPay receiver ID from Firestore `settings/payment` first.
+ * Only reads `promptpayId` (never reads or exposes `accountName`).
+ * Falls back to `import.meta.env.VITE_PROMPTPAY_ID` if missing or unreadable.
+ */
+export async function resolveCheckoutPromptPayId(): Promise<{
+  promptpayId: string;
+  source: PromptPaySource;
+}> {
+  try {
+    const snap = await getDoc(doc(db, PAYMENT_SETTINGS_COLLECTION, PAYMENT_SETTINGS_DOC_ID));
+    if (snap.exists()) {
+      const data = snap.data() as { promptpayId?: unknown };
+      const rawId = typeof data.promptpayId === 'string' ? data.promptpayId : '';
+      const cleanId = sanitizePromptPayId(rawId);
+      if (isValidPromptPayId(cleanId)) {
+        return { promptpayId: cleanId, source: 'firestore' };
+      }
+    }
+  } catch {
+    // Fall back silently to env variable if Firestore settings doc cannot be read
+  }
+
+  const envId = getPromptPayId();
+  if (envId.length >= 9) {
+    return { promptpayId: envId, source: 'env' };
+  }
+
+  return { promptpayId: '', source: 'none' };
+}
+
 export function maskPromptPayId(id: string): string {
-  const digits = id.replace(/[^0-9]/g, '');
+  const digits = sanitizePromptPayId(id);
   if (digits.length < 4) return '****';
   return `••••••${digits.slice(-4)}`;
 }

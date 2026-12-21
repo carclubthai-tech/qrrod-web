@@ -2,7 +2,8 @@ import { type User } from 'firebase/auth';
 
 // Default initial admin email from project owner context.
 // You can additionally lock access by exact Firebase Auth UIDs using VITE_ADMIN_UIDS (comma-separated).
-const DEFAULT_ADMIN_EMAILS = ['carclubthai@gmail.com'];
+export const PAYMENT_ADMIN_EMAIL = 'carclubthai@gmail.com';
+const DEFAULT_ADMIN_EMAILS = [PAYMENT_ADMIN_EMAIL];
 
 export function getConfiguredAdminUids(): string[] {
   const raw = import.meta.env.VITE_ADMIN_UIDS;
@@ -24,4 +25,10 @@ export function isAdminUser(user: User | null): boolean {
     return true;
   }
   return false;
+}
+
+export function isPaymentSettingsAdmin(user: User | null): boolean {
+  if (!user) return false;
+  const email = (user.email || '').trim().toLowerCase();
+  return Boolean(email && user.emailVerified && email === PAYMENT_ADMIN_EMAIL);
 }
