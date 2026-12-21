@@ -17,6 +17,7 @@ export default function App() {
             <Route path="/" element={<HomePage />} />
             <Route path="/dashboard" element={<DashboardPage />} />
             <Route path="/pricing" element={<PricingPage />} />
+            <Route path="/admin" element={<AdminPortalPage />} />
             <Route path="/admin-portal-qr" element={<AdminPortalPage />} />
             <Route path="/chat/:chatId" element={<ChatRoomPage />} />
             <Route path="/:clubId" element={<ScanCarPage />} />

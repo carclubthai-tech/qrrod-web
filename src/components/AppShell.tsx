@@ -1,8 +1,9 @@
 import { type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { LogOut } from 'lucide-react';
+import { LogOut, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useAlertCenter } from '../contexts/AlertCenterContext';
+import { isPaymentSettingsAdmin } from '../lib/admin';
 
 interface AppShellProps {
   children: ReactNode;
@@ -17,6 +18,9 @@ export function AppShell({ children, hideFooter = false, compact = false }: AppS
 
   const isDashboard = location.pathname === '/dashboard';
   const isHome = location.pathname === '/';
+  const isAdminRoute =
+    location.pathname === '/admin' || location.pathname === '/admin-portal-qr';
+  const isOwnerAdmin = isPaymentSettingsAdmin(user);
 
   return (
     <div className="min-h-[100svh] flex flex-col bg-[#F7F7F8] text-[#111111]">
@@ -88,6 +92,21 @@ export function AppShell({ children, hideFooter = false, compact = false }: AppS
                     </span>
                   )}
                 </Link>
+                {isOwnerAdmin && (
+                  <Link
+                    to="/admin"
+                    aria-label="จัดการระบบ (Admin)"
+                    className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                      isAdminRoute
+                        ? 'border-[#DC2626] bg-[#DC2626] text-white'
+                        : 'border-[#111111] bg-[#111111] text-white hover:border-[#DC2626] hover:bg-[#DC2626]'
+                    }`}
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                    <span className="hidden sm:inline">จัดการระบบ (Admin)</span>
+                    <span className="sm:hidden">Admin</span>
+                  </Link>
+                )}
                 <button
                   type="button"
                   onClick={() => void signOutUser()}
