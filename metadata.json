@@ -1,0 +1,6 @@
+{
+  "name": "QR Car Alert & Owner Chat",
+  "description": "ระบบสแกน QR แจ้งเตือนรถด่วนและห้องแชทเจ้าของรถแบบส่วนตัว พร้อมโหมด Drive-Safe Guard และตัวสร้างป้าย QR 8×8 ซม. (945×945 px)",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
